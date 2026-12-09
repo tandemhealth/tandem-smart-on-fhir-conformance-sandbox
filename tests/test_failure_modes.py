@@ -103,6 +103,28 @@ class TestWritebackWrongStatus:
         assert 'data-overall-status="failed"' in page.text
 
 
+class TestWritebackRetryDeduplicated:
+    @pytest.fixture
+    def mock_ehr_config(self) -> MockEhrConfig:
+        return MockEhrConfig(writeback_dedupe=True)
+
+    async def test_retry_returning_existing_resources_passes(
+        self, client: AsyncClient, run_launch: RunLaunch, mock_ehr: MockEhrState
+    ) -> None:
+        run_id = await run_launch()
+        await client.post(f"/runs/{run_id}/send-note")
+        await client.post(f"/runs/{run_id}/send-note")
+        types = [r["resourceType"] for r in mock_ehr.created_resources]
+        assert types == ["DocumentReference", "Condition", "Condition"]
+        page = await client.get(f"/runs/{run_id}")
+        for prefix in ("documentreference", "condition[0]", "condition[1]"):
+            assert (
+                f'data-check-result="writeback.{prefix}.retry_same_resource:pass"'
+                in page.text
+            )
+        assert 'data-step-status="failed"' not in page.text
+
+
 class TestExpiredTokenRefreshRetry:
     async def test_401_triggers_refresh_and_retry(
         self,

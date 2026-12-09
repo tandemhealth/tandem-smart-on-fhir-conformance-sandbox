@@ -12,6 +12,7 @@ from smart_sandbox.fhir import (
     build_condition,
     build_document_reference,
     check_create_response,
+    created_resource_id,
     read_encounter,
     read_patient,
 )
@@ -326,6 +327,21 @@ async def _post_resource_with_refresh(
     return response, error
 
 
+def _first_send_ids(run: Run, step_id: str, resource_type: str) -> list[str | None]:
+    """Ids the EHR returned for each create of the first write-back, read
+    from that step's stored transcripts (401s and refreshes skipped)."""
+    step = next((s for s in run.steps if s.step_id == step_id), None)
+    if step is None:
+        return []
+    return [
+        created_resource_id(resource_type, t.response_headers, t.response_body)
+        for t in step.http
+        if t.method == "POST"
+        and t.url.rstrip("/").endswith("/" + resource_type)
+        and t.status_code in (200, 201)
+    ]
+
+
 async def send_note(
     *,
     store: Store,
@@ -360,8 +376,14 @@ async def send_note(
         url=f"{base}/DocumentReference",
         body=document,
     )
+    first_document_ids = _first_send_ids(run, "writeback_document", "DocumentReference")
     check_create_response(
-        Checker(doc_step), "DocumentReference", response, error=error, retry=retry
+        Checker(doc_step),
+        "DocumentReference",
+        response,
+        error=error,
+        retry=retry,
+        first_send_id=first_document_ids[0] if first_document_ids else None,
     )
     run.steps.append(doc_step)
 
@@ -370,6 +392,7 @@ async def send_note(
         "Write back Conditions" + (" (idempotent retry)" if retry else ""),
         "§5.2",
     )
+    first_condition_ids = _first_send_ids(run, "writeback_conditions", "Condition")
     for index, (code, display, text) in enumerate(SAMPLE_CONDITIONS):
         condition = build_condition(
             code=code,
@@ -394,6 +417,9 @@ async def send_note(
             response,
             error=error,
             retry=retry,
+            first_send_id=(
+                first_condition_ids[index] if index < len(first_condition_ids) else None
+            ),
         )
     run.steps.append(condition_step)
 

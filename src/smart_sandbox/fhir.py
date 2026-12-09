@@ -2,6 +2,9 @@
 DocumentReference/Condition write-back (guide §5), all conformance-checked."""
 
 import base64
+import json
+import urllib.parse
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from smart_sandbox.checks import Checker
@@ -352,6 +355,25 @@ def build_condition(
     return condition
 
 
+def created_resource_id(
+    resource_type: str, headers: Mapping[str, str], body: bytes | str | None
+) -> str | None:
+    """The id of the resource a create returned: from the Location header
+    (`.../Type/id` or `.../Type/id/_history/v`), else from the body's `id`."""
+    location = headers.get("location")
+    if location:
+        segments = urllib.parse.urlsplit(location).path.rstrip("/").split("/")
+        for i in range(len(segments) - 2, -1, -1):
+            if segments[i] == resource_type and segments[i + 1]:
+                return segments[i + 1]
+    try:
+        parsed: object = json.loads(body) if body else None
+    except ValueError:
+        return None
+    resource = as_object(parsed)
+    return as_str(resource.get("id")) if resource else None
+
+
 def check_create_response(
     checker: Checker,
     resource_type: str,
@@ -359,6 +381,7 @@ def check_create_response(
     *,
     error: str,
     retry: bool,
+    first_send_id: str | None = None,
 ) -> None:
     """Validate the §5.3 create response (or the §5/§6 idempotent-retry shape)."""
     prefix = f"writeback.{resource_type.lower()}"
@@ -381,6 +404,28 @@ def check_create_response(
             response.status_code in (200, 201, 409),
             detail=f"Got HTTP {response.status_code}.",
         )
+        if response.status_code in (200, 201):
+            # A 200/201 only counts as idempotent when it is the resource the
+            # first send created; a new id means the EHR stored a second copy.
+            fhir_type = resource_type.partition("[")[0]
+            retry_id = created_resource_id(fhir_type, response.headers, response.body)
+            if first_send_id is None or retry_id is None:
+                checker.info(
+                    f"{prefix}.retry_same_resource",
+                    "Could not compare the retry with the first send",
+                    "§5, §6",
+                    "No Location header or id on one of the two responses.",
+                )
+            else:
+                checker.check(
+                    f"{prefix}.retry_same_resource",
+                    f"The retry returned the {fhir_type} from the first send, "
+                    "not a second copy",
+                    "§5, §6",
+                    retry_id == first_send_id,
+                    detail=f"First send: {fhir_type}/{first_send_id}. "
+                    f"Retry: {fhir_type}/{retry_id}.",
+                )
         return
 
     checker.check(
