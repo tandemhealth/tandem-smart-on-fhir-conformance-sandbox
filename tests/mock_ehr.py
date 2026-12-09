@@ -41,6 +41,9 @@ class MockEhrConfig:
     encounter_wrong_subject: bool = False
     writeback_omit_location: bool = False
     writeback_status: int = 201
+    # Recognize a retried create and return the existing resource (200)
+    # instead of storing a second copy.
+    writeback_dedupe: bool = False
     omit_refresh_token: bool = False
 
 
@@ -52,6 +55,8 @@ class MockEhrState:
     authorize_requests: list[dict[str, str]] = field(default_factory=list)
     token_requests: list[dict[str, str]] = field(default_factory=list)
     created_resources: list[dict[str, object]] = field(default_factory=list)
+    # Dedupe key -> id of the resource already stored for it.
+    dedupe_index: dict[str, str] = field(default_factory=dict)
 
 
 def _unsigned_jwt(payload: dict[str, object]) -> str:
@@ -246,8 +251,20 @@ def create_mock_ehr(
             )
         resource = json.loads(await request.body())
         assert resource["resourceType"] == resource_type
+        dedupe_key = json.dumps(
+            [resource_type, resource.get("subject"), resource.get("code")],
+            sort_keys=True,
+        )
+        existing_id = state.dedupe_index.get(dedupe_key)
+        if config.writeback_dedupe and existing_id is not None:
+            return JSONResponse(
+                {**resource, "id": existing_id},
+                status_code=200,
+                headers={"Location": f"{ISS}/{resource_type}/{existing_id}"},
+            )
         state.created_resources.append(resource)
         resource_id = f"{resource_type.lower()}-{len(state.created_resources)}"
+        state.dedupe_index[dedupe_key] = resource_id
         headers = (
             {}
             if config.writeback_omit_location

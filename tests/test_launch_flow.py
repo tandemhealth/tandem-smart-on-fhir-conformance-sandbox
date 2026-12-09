@@ -91,12 +91,22 @@ async def test_write_back_and_idempotent_retry(
     assert context is not None
     assert context.get("encounter") == [{"reference": "Encounter/enc-123"}]
 
-    # AND a second send is reported as the idempotency retry
+    # AND a second send that the EHR stores again is reported as a duplicate
     again = await client.post(f"/runs/{run_id}/send-note")
     assert again.status_code == 303
+    types = [r["resourceType"] for r in mock_ehr.created_resources]
+    assert types.count("DocumentReference") == 2
     page = await client.get(f"/runs/{run_id}")
     assert "idempotent retry" in page.text
-    assert 'data-step-status="failed"' not in page.text
+    assert (
+        'data-check-result="writeback.documentreference.retry_same_resource:fail"'
+        in page.text
+    )
+    assert (
+        'data-check-result="writeback.condition[0].retry_same_resource:fail"'
+        in page.text
+    )
+    assert 'data-overall-status="failed"' in page.text
 
 
 async def test_refresh_token_flow(
